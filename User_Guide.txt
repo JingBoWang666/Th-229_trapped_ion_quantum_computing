@@ -1,0 +1,210 @@
+Qubit-Nuclear Toolkit — Usage Guide
+====================================
+
+Order of use:
+1) T1_scan.py
+2) T2_scan.py
+3) ionCalculate.py  
+4) Th_MS_opt.py
+5) ion_entangle_tau.py
+
+Environment & Common Requirements
+---------------------------------
+- Python 3.9+ recommended.
+- Packages: numpy, scipy, matplotlib, (optional) qutip (required only by ion_entangle_tau.py).
+- Units: the simulations consistently use frequencies in kHz and time in ms in the MS/entanglement modules.
+- Matplotlib backend: T1_scan.py and T2_scan.py set 'TkAgg' explicitly to avoid macOS backend issues. If you run headless, consider commenting these lines out and using 'Agg'.
+
+File-by-file Quick Start
+------------------------
+
+1) T1_scan.py — Simulate T1 (population) relaxation
+---------------------------------------------------
+Purpose:
+- Numerically simulates a two-level system WITHOUT external drive to measure T1 by integrating optical Bloch–like rate equations.
+
+Core model:
+- State variables: rho_ee = ⟨e|ρ|e⟩, x = Re(ρ_ge), y = Im(ρ_ge).
+- ODEs (no drive): 
+    d(rho_ee)/dt = -Gamma_ge * rho_ee
+    dx/dt        =  Delta*y - Gamma_tilde*x
+    dy/dt        = -Delta*x - Gamma_tilde*y
+
+Key parameters:
+- Gamma_ge: population decay rate from |e⟩.
+- Gamma_tilde: dephasing-like rate entering coherences.
+- Delta: detuning (default 0 in scans).
+
+What it does:
+- Scans log-spaced Gamma_ge and Gamma_tilde values.
+- For each pair, integrates the ODEs starting at |e⟩ and finds the first time rho_ee drops to 1/e — that time is reported as T1.
+- Produces a heatmap of T1 versus (Gamma_ge, Gamma_tilde) and a line plot T1 vs Gamma_ge for fixed Gamma_tilde.
+
+How to run:
+    python T1_scan.py
+
+Outputs:
+- Interactive plots showing Numerical T1 heatmap and T1-vs-Gamma_ge curves.
+- No files are written.
+
+Tips:
+- If T1 does not reach 1/e within the default time span, NaN can appear; extend t_span in measure_T1() or broaden Gamma ranges.
+- Use log scales when comparing against analytic 1/Gamma_ge.
+
+2) T2_scan.py — Simulate Ramsey and extract T2*
+-----------------------------------------------
+Purpose:
+- Simulates a driven two-level Ramsey sequence (π/2 – free T – π/2) with decay and dephasing, then fits the resulting fringe to extract T2*.
+
+Core model (with drive Vge=Ω during pulses):
+- ODEs:
+    d(rho_ee)/dt = 2*Vge*y - Gamma_ge*rho_ee
+    dx/dt        =  Delta*y - Gamma_tilde*x
+    dy/dt        = -Vge*(2*rho_ee - 1) - Delta*x - Gamma_tilde*y
+
+Sequence:
+- First π/2 pulse: duration t_pi2 = π/(4Ω), drive on.
+- Free evolution: drive off for time T.
+- Second π/2 pulse: same as the first.
+
+Fitting model for Ramsey data:
+- f(T) = A * exp(-T/T2*) * cos(freq*T + φ) + C
+- Bounds are applied to stabilize fits; NaNs are interpolated or replaced with a sensible fallback.
+
+Key parameters:
+- Omega (Rabi), Delta (detuning), Gamma_ge, Gamma_tilde.
+- Scan ranges for Gamma_ge and Gamma_tilde are log-spaced and configurable in main().
+
+What it does:
+- Generates a 2D map of fitted T2* over (Gamma_ge, Gamma_tilde).
+- Also plots T2* vs Gamma_tilde at fixed Gamma_ge with guardrails to replace pathological fits.
+
+How to run:
+    python T2_scan.py
+
+Outputs:
+- Interactive plots: (i) T2* heatmap; (ii) T2* vs Gamma_tilde curve.
+
+Tips:
+- If a fit fails or gives unphysical T2*, the script replaces with 1/(Gamma_ge + Gamma_tilde) as a fallback and then interpolates.
+- Increase the density of T_list or adjust bounds in fit_ramsey_data() for more robust fitting.
+
+3) ionCalulate.py — Trap modes & Lamb–Dicke parameters
+------------------------------------------------------
+Purpose:
+- Computes axial equilibrium positions for N ions, the normal-mode frequencies, eigenvectors, and the Lamb–Dicke parameters for a given laser wavelength.
+
+Physics/assumptions:
+- Minimizes net forces (trap harmonic + Coulomb repulsion) to find equilibrium positions.
+- Builds the force-constant matrix K and solves for mode frequencies/eigenvectors.
+- Lamb–Dicke η computed mode-by-mode: η_mode = k * sqrt(ħ/(2mω_mode)) * b_mode.
+
+Key inputs to edit at the top of the file:
+- N: number of ions (default 2).
+- m: ion mass (set for 229Th3+).
+- omega_z: axial trap frequency (Hz).
+- Z: effective charge number (3 for Th3+).
+- wavelength: probe/drive wavelength (e.g., 148.4 nm).
+
+How to run:
+    python ionCalulate.py
+
+Outputs (printed to console):
+- Equilibrium positions (m).
+- Mode frequencies (Hz).
+- Lamb–Dicke parameters η for each ion and mode.
+
+Tips:
+- Ensure units: omega_z is in Hz; wavelength in meters; results for η are dimensionless.
+- If fsolve fails to converge, tweak initial_guess spacing or trap frequency.
+
+4) Th_MS_opt.py — Piecewise-constant MS gate pulse optimization
+---------------------------------------------------------------
+Purpose:
+- Optimizes piecewise-constant amplitude (V_ge) and phase (φ) sequences for two ions (j and j′) to realize a Mølmer–Sørensen–type entangling gate over a total duration τ.
+- The loss function encourages closed phase-space loops (β→0) and target entangling phase θ ≈ π/4.
+
+Core quantities (per mode p):
+- β_jp: displacement integral over the drive with detuning δ_p = ω_p − Δ.
+- θ: double time integral that accumulates the spin–spin entangling phase.
+- Infidelity ≈ Σ_p |β_jp| + (1/4) (θ − π/4)^2.
+
+Default physical setup:
+- Two axial modes ω_p = [1200, 2080] kHz.
+- Lamb–Dicke matrix η (2×2) hard-coded.
+- Central detuning Δ = 2040 kHz ⇒ δ_p = ω_p − Δ.
+- Total gate time τ = 100 ms, segmented into n = 40 steps.
+- Bounds: V_ge in [0.1, 20] kHz; φ in [−π, π].
+
+How to run:
+    python Th_MS_opt.py
+
+What it does:
+- Runs L-BFGS-B to minimize the infidelity over 4n variables:
+    [V_ge^j(1..n), φ_j(1..n), V_ge^{j′}(1..n), φ_{j′}(1..n)]
+- Plots the optimized sequences for both ions and the loss evolution.
+- Performs a sensitivity test: infidelity vs small drifts of Δ.
+- Saves the optimized sequences to disk:
+    Vge1_opt.npy, phi1_opt.npy, Vge2_opt.npy, phi2_opt.npy
+
+Outputs:
+- Figures for V_ge(t), φ(t) on both ions; infidelity over iterations; infidelity vs Δ drift.
+- NPY files listed above (these are consumed by ion_entangle_tau.py).
+
+Tips:
+- Adjust τ and n to trade off gate duration vs. bandwidth. More segments (larger n) allow richer control but increase optimization complexity.
+- Tune bounds_V if you want to cap laser power lower/higher.
+- If convergence is poor, re-run to sample a different random x0, or relax tolerances slightly.
+
+5) ion_entangle_tau.py — Full open-system gate simulation with QuTiP
+--------------------------------------------------------------------
+Purpose:
+- Uses QuTiP to simulate the full two-qubit + two-phonon Hilbert space under the *time-dependent Hamiltonian constructed from the optimized sequences* produced by Th_MS_opt.py.
+- Evaluates three metrics vs time: Entanglement Entropy, Negativity, Uhlmann Fidelity to a Bell-like target state (|00⟩ − i|11⟩)/√2.
+- Repeats the evolution for several dephasing rates Γ_l to visualize robustness.
+
+Inputs & setup:
+- Loads Vge1_opt.npy, phi1_opt.npy, Vge2_opt.npy, phi2_opt.npy from the working folder.
+- Truncations: n_phonon1 = n_phonon2 = 3 (adjustable), time segmented into cut_N = 40 steps to match the saved sequences.
+- Frequencies (kHz): ν_1 = 1200, ν_2 = 2080; detuning Δ = 2060 ⇒ δ_p = [ν_1 − Δ, ν_2 − Δ].
+- Dissipators (collapse ops): spontaneous emission Γ (very small) and dephasing Γ_l (scanned list).
+
+How to run:
+    python ion_entangle_tau.py
+
+Outputs:
+- Three plots vs time for each Γ_l: Entanglement Entropy, Negativity, and Uhlmann Fidelity.
+- No files are written; results are visual.
+
+Tips:
+- Ensure the four NPY files from Th_MS_opt.py are present in the same directory.
+- Increase n_phonon truncations if you suspect phonon occupation “leaks” beyond the default cutoff.
+- If evolution is slow, reduce total_time or the phonon Hilbert space sizes, or relax QuTiP solver options (nsteps, max_step).
+
+Suggested Workflow
+------------------
+1) Explore decoherence limits with T1_scan.py to get intuition for Γ_ge and Γ_tilde that are reasonable for your device.
+2) Use T2_scan.py to see how Ramsey coherence (T2*) depends on Γ_ge, Γ_tilde, and Δ; choose a regime that gives feasible coherence during the gate time τ.
+3) Compute trap modes and Lamb–Dicke η with ionCalulate.py for your actual ion, trap frequency, and wavelength. If needed, feed these η and ω_p into Th_MS_opt.py.
+4) Run Th_MS_opt.py to design V_ge(t), φ(t) on both ions. Inspect loss curves and Δ-sensitivity. Iterate with bounds/τ/n as needed.
+5) Run ion_entangle_tau.py to validate the pulse sequences under an open-system model and to examine entanglement metrics vs Γ_l. Iterate the optimization if fidelity/negativity degrade under your expected Γ_l.
+
+Troubleshooting
+---------------
+- Matplotlib on macOS: If GUI windows don’t show, try: plt.switch_backend('MacOSX') or comment out 'TkAgg', or run in Jupyter and remove backend forcing.
+- Missing QuTiP: Install via 'pip install qutip' to run ion_entangle_tau.py.
+- Dimension mismatch in ion_entangle_tau.py: Ensure the number of time steps 'cut_N' equals the length of the saved arrays from Th_MS_opt.py (n). Keep units consistent (kHz, ms).
+- fsolve convergence in ionCalulate.py: Increase initial spacing in initial_guess or set a different omega_z; check Z and m.
+- Fit instability in T2_scan.py: Increase the T grid density or relax/apply different bounds in fit_ramsey_data(); reduce noise by narrowing scan ranges.
+
+Reproducibility & Customization
+-------------------------------
+- Set a NumPy random seed before optimization in Th_MS_opt.py if you want reproducible initial guesses.
+- Replace the hard-coded η and ω_p in Th_MS_opt.py and ion_entangle_tau.py with outputs from ionCalulate.py for a fully self-consistent pipeline.
+- Save figures to disk by adding 'plt.savefig(\"figure_name.png\", dpi=300)' before 'plt.show()' in any script.
+
+File dependencies summary
+-------------------------
+- Th_MS_opt.py  →  saves  Vge1_opt.npy, phi1_opt.npy, Vge2_opt.npy, phi2_opt.npy
+- ion_entangle_tau.py  →  loads the four NPY files above to build the time-dependent Hamiltonian
+
